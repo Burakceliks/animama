@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from animama.domain.anima_definition import ANIMA_IDENTITY_PATH, ANIMA_MEMORIES_PATH
 from animama.domain.memory_entry import (
@@ -40,6 +42,19 @@ MAX_MEMORY_READ_FILES = 10
 MAX_MEMORY_READ_CONTENT_BYTES = 128 * 1024
 
 
+def _format_memory_timestamp(
+    value: datetime | None,
+    *,
+    time_zone: ZoneInfo | None = None,
+) -> str | None:
+    """Format a memory timestamp in the owner's preferred time zone (or UTC)."""
+    if value is None:
+        return None
+    aware = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    target = aware.astimezone(time_zone or timezone.utc)
+    return target.isoformat(timespec="seconds")
+
+
 @dataclass(frozen=True, slots=True)
 class UserMemoryFileReference:
     """Content-free model-facing reference to one navigable memory file."""
@@ -48,6 +63,8 @@ class UserMemoryFileReference:
     description: str | None
     # Set only for Anima files listed to Memory Manager.
     anima_name: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
     def to_payload(self) -> dict[str, str | None]:
         """Return the stable JSON-safe representation exposed to models."""
@@ -55,6 +72,10 @@ class UserMemoryFileReference:
         payload: dict[str, str | None] = {"path": self.path, "description": self.description}
         if self.anima_name is not None:
             payload["anima_name"] = self.anima_name
+        if self.created_at is not None:
+            payload["created_at"] = self.created_at
+        if self.updated_at is not None:
+            payload["updated_at"] = self.updated_at
         return payload
 
 
@@ -92,11 +113,18 @@ class UserMemorySearchResult:
 
 def select_user_memory_file_references(
     entries: Iterable[MemoryEntry | MemoryEntryHeader],
+    *,
+    time_zone: ZoneInfo | None = None,
 ) -> tuple[UserMemoryFileReference, ...]:
     """Select the deterministic user-root files exposed by maps and list tools."""
 
     references = [
-        UserMemoryFileReference(path=entry.path, description=entry.description)
+        UserMemoryFileReference(
+            path=entry.path,
+            description=entry.description,
+            created_at=_format_memory_timestamp(getattr(entry, "created_at", None), time_zone=time_zone),
+            updated_at=_format_memory_timestamp(getattr(entry, "updated_at", None), time_zone=time_zone),
+        )
         for entry in entries
         if entry.anima_id is None and entry.type == MEMORY_ENTRY_TYPE_FILE and not is_protected_memory_entry(entry)
     ]
@@ -104,10 +132,16 @@ def select_user_memory_file_references(
     return tuple(references)
 
 
-def render_user_memory_file_map(entries: Iterable[MemoryEntry | MemoryEntryHeader]) -> str:
+def render_user_memory_file_map(
+    entries: Iterable[MemoryEntry | MemoryEntryHeader],
+    *,
+    time_zone: ZoneInfo | None = None,
+) -> str:
     """Render the canonical request-local, content-free user memory map."""
 
-    return render_memory_file_references(select_user_memory_file_references(entries))
+    return render_memory_file_references(
+        select_user_memory_file_references(entries, time_zone=time_zone)
+    )
 
 
 def render_memory_file_references(references: Iterable[UserMemoryFileReference]) -> str:
@@ -128,6 +162,8 @@ def render_memory_file_references(references: Iterable[UserMemoryFileReference])
         )
         if reference.anima_name is not None:
             lines.append(f"    anima: {_description_yaml_value(reference.anima_name)}")
+        if reference.updated_at is not None:
+            lines.append(f"    updated_at: {reference.updated_at}")
     return "\n".join(lines)
 
 
@@ -167,9 +203,11 @@ class UserMemoryReadToolService:
         *,
         memory_entries: MemoryEntryService,
         manager_access: ManagerFileAccess | None = None,
+        time_zone: ZoneInfo | None = None,
     ) -> None:
         self._memory_entries = memory_entries
         self._manager_access = manager_access
+        self._time_zone = time_zone
 
     async def list_files(self, *, user_id: str) -> dict[str, Any]:
         """List deterministic navigable user memory file references."""
@@ -275,20 +313,29 @@ class UserMemoryReadToolService:
             returned_content_bytes += content_bytes
             if target.is_self_memories and on_self_memories_read is not None:
                 on_self_memories_read(entry)
-            files.append(
-                {
-                    "path": target.path if target.anima_file is not None else entry.path,
-                    "description": entry.description,
-                    "content": (
-                        render_memory_patch_document(
-                            description=entry.description,
-                            content=content,
-                        )
-                        if native_patch_mode
-                        else content
-                    ),
-                }
+            file_payload: dict[str, str | None] = {
+                "path": target.path if target.anima_file is not None else entry.path,
+                "description": entry.description,
+                "content": (
+                    render_memory_patch_document(
+                        description=entry.description,
+                        content=content,
+                    )
+                    if native_patch_mode
+                    else content
+                ),
+            }
+            created_ts = _format_memory_timestamp(
+                getattr(entry, "created_at", None), time_zone=self._time_zone
             )
+            updated_ts = _format_memory_timestamp(
+                getattr(entry, "updated_at", None), time_zone=self._time_zone
+            )
+            if created_ts is not None:
+                file_payload["created_at"] = created_ts
+            if updated_ts is not None:
+                file_payload["updated_at"] = updated_ts
+            files.append(file_payload)
         return {"ok": True, "files": files, "errors": errors}
 
     async def search_files(
@@ -320,7 +367,7 @@ class UserMemoryReadToolService:
             anima_id=None,
             recursive=True,
         )
-        references = select_user_memory_file_references(listing.entries)
+        references = select_user_memory_file_references(listing.entries, time_zone=self._time_zone)
         access = self._manager_access
         if access is None or not access.anima_files:
             return references
