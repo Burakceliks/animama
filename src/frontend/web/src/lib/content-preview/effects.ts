@@ -299,6 +299,7 @@ export async function playContentPreviewEffect(args: {
     const didPlay = await controller.playEffect(
       buildParticlePreviewRequest(effect),
     );
+    if (args.isCurrent?.() === false) return;
     if (!didPlay) throw new WordedError(t("preview.errors.particleFailed"));
     return;
   }
@@ -314,6 +315,7 @@ export async function playContentPreviewEffect(args: {
       appliedEffectId: CONTENT_PREVIEW_AVATAR_VFX_APPLIED_ID,
       effectEntry: effect,
     });
+    if (args.isCurrent?.() === false) return;
     if (!didApply)
       throw new WordedError(t("preview.errors.avatarEffectFailed"));
     if (effect.sound?.onApply)

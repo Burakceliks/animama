@@ -156,6 +156,30 @@ describe("Asset preview effect playback", () => {
     expect(onSceneVFXChange).toHaveBeenLastCalledWith(null);
   });
 
+  it("ignores a superseded particle effect that returns false without throwing", async () => {
+    const harness = avatarHarness();
+    let current = true;
+    harness.playEffect.mockImplementationOnce(async () => {
+      current = false;
+      return false;
+    });
+    await expect(
+      playContentPreviewEffect({
+        avatar: harness.avatar,
+        catalog: {
+          resolveParticleVFX: vi.fn().mockResolvedValue(particleEffect),
+          resolveAvatarVFX: vi.fn(),
+          loadAvatarVFX: vi.fn(),
+          resolveSceneVFX: vi.fn(),
+          loadSceneVFX: vi.fn(),
+        },
+        command: { type: "particle_vfx", runtimeId: "sparkle" },
+        onSceneVFXChange: vi.fn(),
+        isCurrent: () => current,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
   it("uses one stable applied ID for avatar effects and removes it on clear", async () => {
     const harness = avatarHarness();
     const effect = TEST_HOVER_VFX_ENTRY;
